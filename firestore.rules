@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidAnalysisRun(data, userId) {
+      let allowedKeys = [
+        'ownerId',
+        'datasetName',
+        'rowCount',
+        'columnCount',
+        'missingPercent',
+        'duplicateRowCount',
+        'outlierColumnsCount',
+        'acceptedProposalsCount',
+        'executiveSummary',
+        'qualityVerdict',
+        'topCorrelationLabel',
+        'markdownReport',
+        'createdAt'
+      ];
+      return data.keys().hasAll(allowedKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.datasetName is string
+        && data.datasetName.size() >= 1
+        && data.datasetName.size() <= 160
+        && data.rowCount is int
+        && data.rowCount >= 0
+        && data.rowCount <= 10000000
+        && data.columnCount is int
+        && data.columnCount >= 0
+        && data.columnCount <= 5000
+        && (data.missingPercent is int || data.missingPercent is float)
+        && data.missingPercent >= 0
+        && data.missingPercent <= 100
+        && data.duplicateRowCount is int
+        && data.duplicateRowCount >= 0
+        && data.duplicateRowCount <= 10000000
+        && data.outlierColumnsCount is int
+        && data.outlierColumnsCount >= 0
+        && data.outlierColumnsCount <= 5000
+        && data.acceptedProposalsCount is int
+        && data.acceptedProposalsCount >= 0
+        && data.acceptedProposalsCount <= 1000
+        && data.executiveSummary is string
+        && data.executiveSummary.size() <= 4000
+        && data.qualityVerdict is string
+        && data.qualityVerdict.size() <= 1000
+        && data.topCorrelationLabel is string
+        && data.topCorrelationLabel.size() <= 240
+        && data.markdownReport is string
+        && data.markdownReport.size() >= 1
+        && data.markdownReport.size() <= 120000
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    match /users/{userId}/runs/{runId} {
+      // Single-document read strictly restricted to verified owner with valid IDs
+      allow get: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      // List query explicitly evaluates resource ownership without relying on client filters
+      allow list: if isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      // Create enforces strict schema blueprint, owner integrity, bounds, and server timestamp
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(runId)
+        && isValidAnalysisRun(incoming(), userId);
+
+      // Saved analysis snapshots are immutable after creation
+      allow update: if false;
+
+      // Only the verified owner can delete their own saved runs
+      allow delete: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

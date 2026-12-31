@@ -1,0 +1,6 @@
+{
+  "name": "Datum",
+  "description": "Data Science AI Agent workbench for CSV and tabular datasets with schema preview, automated quality auditing, cleaning proposals, statistical profiling, interactive charts, grounded Q&A, and downloadable Markdown reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.report-prose h1 {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 0;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.report-prose h2 {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #0f172a;
+  margin-top: 1.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.report-prose h3 {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #1e293b;
+  margin-top: 1.25rem;
+  margin-bottom: 0.375rem;
+}
+
+.report-prose p {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: #334155;
+  margin-bottom: 0.75rem;
+}
+
+.report-prose ul,
+.report-prose ol {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: #334155;
+  padding-left: 1.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.report-prose ul {
+  list-style-type: disc;
+}
+
+.report-prose ol {
+  list-style-type: decimal;
+}
+
+.report-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.report-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  background-color: #f1f5f9;
+  color: #0f172a;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+}
+
+.report-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  margin-bottom: 1rem;
+}
+
+.report-prose pre code {
+  background-color: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+
+.report-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0 1.25rem;
+  font-size: 0.8125rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-prose th {
+  text-align: left;
+  font-weight: 600;
+  color: #334155;
+  background-color: #f8fafc;
+  border-bottom: 1px solid #cbd5e1;
+  padding: 0.5rem 0.625rem;
+  white-space: nowrap;
+}
+
+.report-prose td {
+  border-bottom: 1px solid #e2e8f0;
+  color: #0f172a;
+  padding: 0.45rem 0.625rem;
+}
+
+.report-prose blockquote {
+  border: 1px solid #e2e8f0;
+  background-color: #f8fafc;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.375rem;
+  color: #475569;
+  margin: 0.75rem 0;
+}

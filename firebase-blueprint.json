@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "AnalysisRun": {
+      "title": "AnalysisRun",
+      "description": "Immutable summary snapshot and Markdown report for a completed dataset analysis run.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who saved this analysis run.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "datasetName": {
+          "type": "string",
+          "description": "Original filename of the analyzed CSV or TSV dataset.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Total number of rows in the raw dataset."
+        },
+        "columnCount": {
+          "type": "integer",
+          "description": "Total number of columns in the raw dataset."
+        },
+        "missingPercent": {
+          "type": "number",
+          "description": "Percentage of missing cells across the dataset (0 to 100)."
+        },
+        "duplicateRowCount": {
+          "type": "integer",
+          "description": "Count of exact duplicate rows detected."
+        },
+        "outlierColumnsCount": {
+          "type": "integer",
+          "description": "Count of numeric columns with IQR outliers."
+        },
+        "acceptedProposalsCount": {
+          "type": "integer",
+          "description": "Count of cleaning proposals approved by the user."
+        },
+        "executiveSummary": {
+          "type": "string",
+          "description": "Concise executive summary generated for the run.",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "qualityVerdict": {
+          "type": "string",
+          "description": "Single-sentence data quality verdict.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "topCorrelationLabel": {
+          "type": "string",
+          "description": "Human-readable label for the strongest Pearson correlation pair.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "markdownReport": {
+          "type": "string",
+          "description": "Complete exported Markdown report text.",
+          "minLength": 1,
+          "maxLength": 120000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the run snapshot was saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "datasetName",
+        "rowCount",
+        "columnCount",
+        "missingPercent",
+        "duplicateRowCount",
+        "outlierColumnsCount",
+        "acceptedProposalsCount",
+        "executiveSummary",
+        "qualityVerdict",
+        "topCorrelationLabel",
+        "markdownReport",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/runs/{runId}": {
+      "schema": {
+        "$ref": "#/entities/AnalysisRun"
+      },
+      "description": "Private, immutable analysis run snapshots owned exclusively by the authenticated user."
+    }
+  }
+}
