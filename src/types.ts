@@ -1,6 +1,33 @@
+import type {
+  AgentPlan,
+  AgentPlanStatus,
+  AgentPlanStep,
+  AgentToolName,
+  PlanStepStatus,
+} from './agents/agentPlan';
+import type {
+  RecoveryAction,
+  RecoveryDecision,
+  ReflectionCategory,
+  ReflectionRecord,
+  ReflectionSeverity,
+} from './agents/selfReflection';
+export type {
+  AgentPlan,
+  AgentPlanStatus,
+  AgentPlanStep,
+  AgentToolName,
+  PlanStepStatus,
+  RecoveryAction,
+  RecoveryDecision,
+  ReflectionCategory,
+  ReflectionRecord,
+  ReflectionSeverity,
+};
+
 export type ColumnType = 'numeric' | 'categorical' | 'datetime' | 'boolean' | 'text';
 
-export type ActiveTab = 'schema' | 'pipeline' | 'charts' | 'ask' | 'history';
+export type ActiveTab = 'schema' | 'pipeline' | 'charts' | 'models' | 'ask' | 'history';
 
 export interface RawDataset {
   id: string;
@@ -159,13 +186,51 @@ export interface QaCitation {
   value: string;
 }
 
+export interface AgentToolTrace {
+  id: string;
+  toolName:
+    | 'profile_dataset'
+    | 'inspect_data_quality'
+    | 'propose_cleaning'
+    | 'run_eda_and_chart'
+    | 'train_ml_model';
+  argsSummary: string;
+  outcomeSummary: string;
+}
+
+export interface InlineChatChart {
+  title: string;
+  chartType: 'histogram' | 'scatter' | 'bar' | 'missingness';
+  xLabel: string;
+  yLabel: string;
+  data: Array<Record<string, string | number>>;
+  caption: string;
+}
+
+export interface InlineMlSummary {
+  modelLabel: string;
+  task: string;
+  targetColumn: string;
+  primaryMetricLabel: string;
+  primaryMetricValue: string;
+  summary: string;
+}
+
 export interface QaMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  plan?: AgentPlan;
   citations?: QaCitation[];
   caveats?: string[];
   followUpQuestions?: string[];
+  toolTraces?: AgentToolTrace[];
+  inlineChart?: InlineChatChart;
+  inlineMl?: InlineMlSummary;
+  sqlExecuted?: string;
+  queryRowCount?: number;
+  queryExecutionMs?: number;
+  queryTruncated?: boolean;
   createdAt: string;
   error?: boolean;
 }
@@ -180,6 +245,7 @@ export interface SavedRunRecord {
   duplicateRowCount: number;
   outlierColumnsCount: number;
   acceptedProposalsCount: number;
+  acceptedCleaningSqlSteps: string[];
   executiveSummary: string;
   qualityVerdict: string;
   topCorrelationLabel: string;

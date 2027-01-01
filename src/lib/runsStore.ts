@@ -22,6 +22,8 @@ export const RUN_CONSTRAINTS = {
   QUALITY_VERDICT_MAX: 1000,
   TOP_CORRELATION_LABEL_MAX: 240,
   MARKDOWN_REPORT_MAX: 120000,
+  SQL_STEPS_MAX_COUNT: 50,
+  SQL_STEP_MAX_LENGTH: 4000,
 };
 
 function sanitizeString(value: string, maxLen: number): string {
@@ -35,16 +37,16 @@ export async function listSavedRuns(uid: string): Promise<SavedRunRecord[]> {
   }
   const path = `users/${uid}/runs`;
   try {
-    const q = query(
-      collection(db, path),
-      where('ownerId', '==', uid),
-      limit(30),
-    );
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(30));
     const snap = await getDocs(q);
     const items: SavedRunRecord[] = snap.docs.map((d) => {
       const data = d.data();
       const ts = data.createdAt as Timestamp | undefined;
-      const iso = ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : new Date().toISOString();
+      const iso =
+        ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : new Date().toISOString();
+      const rawSteps = Array.isArray(data.acceptedCleaningSqlSteps)
+        ? data.acceptedCleaningSqlSteps.map((s) => String(s))
+        : [];
       return {
         id: d.id,
         ownerId: String(data.ownerId ?? uid),
@@ -54,7 +56,8 @@ export async function listSavedRuns(uid: string): Promise<SavedRunRecord[]> {
         missingPercent: Number(data.missingPercent ?? 0),
         duplicateRowCount: Number(data.duplicateRowCount ?? 0),
         outlierColumnsCount: Number(data.outlierColumnsCount ?? 0),
-        acceptedProposalsCount: Number(data.acceptedProposalsCount ?? 0),
+        acceptedProposalsCount: Number(data.acceptedProposalsCount ?? rawSteps.length),
+        acceptedCleaningSqlSteps: rawSteps,
         executiveSummary: String(data.executiveSummary ?? ''),
         qualityVerdict: String(data.qualityVerdict ?? ''),
         topCorrelationLabel: String(data.topCorrelationLabel ?? ''),
@@ -75,7 +78,7 @@ export interface CreateRunPayload {
   missingPercent: number;
   duplicateRowCount: number;
   outlierColumnsCount: number;
-  acceptedProposalsCount: number;
+  acceptedCleaningSqlSteps: string[];
   executiveSummary: string;
   qualityVerdict: string;
   topCorrelationLabel: string;
@@ -91,21 +94,37 @@ export async function saveAnalysisRun(payload: CreateRunPayload): Promise<SavedR
   const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const path = `users/${uid}/runs/${runId}`;
 
-  const datasetName = sanitizeString(payload.datasetName || 'dataset.csv', RUN_CONSTRAINTS.DATASET_NAME_MAX);
-  const executiveSummary = sanitizeString(payload.executiveSummary, RUN_CONSTRAINTS.EXECUTIVE_SUMMARY_MAX);
-  const qualityVerdict = sanitizeString(payload.qualityVerdict, RUN_CONSTRAINTS.QUALITY_VERDICT_MAX);
+  const datasetName = sanitizeString(
+    payload.datasetName || 'dataset.csv',
+    RUN_CONSTRAINTS.DATASET_NAME_MAX,
+  );
+  const executiveSummary = sanitizeString(
+    payload.executiveSummary,
+    RUN_CONSTRAINTS.EXECUTIVE_SUMMARY_MAX,
+  );
+  const qualityVerdict = sanitizeString(
+    payload.qualityVerdict,
+    RUN_CONSTRAINTS.QUALITY_VERDICT_MAX,
+  );
   const topCorrelationLabel = sanitizeString(
     payload.topCorrelationLabel,
     RUN_CONSTRAINTS.TOP_CORRELATION_LABEL_MAX,
   );
-  const markdownReport = sanitizeString(payload.markdownReport, RUN_CONSTRAINTS.MARKDOWN_REPORT_MAX);
+  const markdownReport = sanitizeString(
+    payload.markdownReport,
+    RUN_CONSTRAINTS.MARKDOWN_REPORT_MAX,
+  );
+  const acceptedCleaningSqlSteps = payload.acceptedCleaningSqlSteps
+    .slice(0, RUN_CONSTRAINTS.SQL_STEPS_MAX_COUNT)
+    .map((s) => sanitizeString(s, RUN_CONSTRAINTS.SQL_STEP_MAX_LENGTH))
+    .filter((s) => s.length > 0);
 
   const rowCount = Math.max(0, Math.floor(payload.rowCount));
   const columnCount = Math.max(0, Math.floor(payload.columnCount));
   const missingPercent = Math.min(100, Math.max(0, Number(payload.missingPercent.toFixed(2))));
   const duplicateRowCount = Math.max(0, Math.floor(payload.duplicateRowCount));
   const outlierColumnsCount = Math.max(0, Math.floor(payload.outlierColumnsCount));
-  const acceptedProposalsCount = Math.max(0, Math.floor(payload.acceptedProposalsCount));
+  const acceptedProposalsCount = acceptedCleaningSqlSteps.length;
 
   if (!markdownReport) {
     throw new Error('Cannot save an empty report.');
@@ -121,6 +140,7 @@ export async function saveAnalysisRun(payload: CreateRunPayload): Promise<SavedR
       duplicateRowCount,
       outlierColumnsCount,
       acceptedProposalsCount,
+      acceptedCleaningSqlSteps,
       executiveSummary,
       qualityVerdict,
       topCorrelationLabel,
@@ -138,6 +158,7 @@ export async function saveAnalysisRun(payload: CreateRunPayload): Promise<SavedR
       duplicateRowCount,
       outlierColumnsCount,
       acceptedProposalsCount,
+      acceptedCleaningSqlSteps,
       executiveSummary,
       qualityVerdict,
       topCorrelationLabel,

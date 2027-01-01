@@ -161,6 +161,8 @@ export function HistoryView({
                   <span>{run.duplicateRowCount} duplicates</span>
                   <span aria-hidden="true">·</span>
                   <span>{run.outlierColumnsCount} outlier cols</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{run.acceptedCleaningSqlSteps.length} SQL steps</span>
                   {run.topCorrelationLabel && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -168,6 +170,23 @@ export function HistoryView({
                     </>
                   )}
                 </div>
+                {run.acceptedCleaningSqlSteps.length > 0 && (
+                  <details className="pt-1">
+                    <summary className="text-xs font-mono text-[#1D4ED8] cursor-pointer hover:underline">
+                      View accepted cleaning SQL ({run.acceptedCleaningSqlSteps.length})
+                    </summary>
+                    <div className="mt-2 space-y-1.5">
+                      {run.acceptedCleaningSqlSteps.map((sql, i) => (
+                        <pre
+                          key={i}
+                          className="bg-[#0F172A] text-[#E2E8F0] font-mono text-[11px] leading-relaxed p-2.5 rounded-lg overflow-x-auto"
+                        >
+                          <code>{sql}</code>
+                        </pre>
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">

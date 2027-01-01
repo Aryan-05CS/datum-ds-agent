@@ -12,7 +12,10 @@ import {
   Cell,
   ReferenceLine,
 } from 'recharts';
+import { Loader2 } from 'lucide-react';
 import type { DatasetProfile, RawDataset } from '../types';
+import type { DuckDbChartAggregates } from '../workers/duckdb.protocol';
+import { duckDbClient } from '../services/duckdbClient';
 import {
   buildLinearRegressionLine,
   extractScatterPoints,
@@ -22,6 +25,8 @@ import {
 interface ChartsViewProps {
   dataset: RawDataset;
   profile: DatasetProfile;
+  duckDbReady: boolean;
+  activeVersion: number;
   initialXColumn?: string | null;
   initialYColumn?: string | null;
 }
@@ -40,6 +45,8 @@ function correlationCellColor(r: number): string {
 export function ChartsView({
   dataset,
   profile,
+  duckDbReady,
+  activeVersion,
   initialXColumn,
   initialYColumn,
 }: ChartsViewProps) {
@@ -58,6 +65,10 @@ export function ChartsView({
   );
   const [catCol, setCatCol] = useState<string>(catCols[0] ?? '');
 
+  const [duckAgg, setDuckAgg] = useState<DuckDbChartAggregates | null>(null);
+  const [aggLoading, setAggLoading] = useState(false);
+  const [aggError, setAggError] = useState<string | null>(null);
+
   useEffect(() => {
     if (initialXColumn && numericCols.includes(initialXColumn)) {
       setHistCol(initialXColumn);
@@ -71,59 +82,142 @@ export function ChartsView({
     }
   }, [initialXColumn, initialYColumn, numericCols, catCols]);
 
-  const activeHistProfile = useMemo(
+  // Query aggregated chart outputs from the local DuckDB Web Worker whenever active_dataset or selections change
+  useEffect(() => {
+    if (!duckDbReady) return;
+    let cancelled = false;
+    setAggLoading(true);
+    setAggError(null);
+    duckDbClient
+      .getChartAggregates({
+        histCol: histCol || null,
+        scatterX: scatterX || null,
+        scatterY: scatterY || null,
+        catCol: catCol || null,
+        numericColumns: numericCols,
+      })
+      .then((res) => {
+        if (!cancelled) setDuckAgg(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAggError(err instanceof Error ? err.message : 'DuckDB aggregation query failed.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAggLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [duckDbReady, activeVersion, histCol, scatterX, scatterY, catCol, numericCols]);
+
+  // Fallback derived profile values while DuckDB warms up
+  const fallbackHistProfile = useMemo(
     () => profile.columns.find((c) => c.name === histCol),
     [profile.columns, histCol],
   );
-
-  const activeCatProfile = useMemo(
+  const fallbackCatProfile = useMemo(
     () => profile.columns.find((c) => c.name === catCol),
     [profile.columns, catCol],
   );
-
-  const scatterData = useMemo(() => {
+  const fallbackScatter = useMemo(() => {
     if (!scatterX || !scatterY) return [];
     return extractScatterPoints(dataset, scatterX, scatterY, 350);
   }, [dataset, scatterX, scatterY]);
-
-  const regression = useMemo(
-    () => buildLinearRegressionLine(scatterData),
-    [scatterData],
+  const fallbackReg = useMemo(
+    () => buildLinearRegressionLine(fallbackScatter),
+    [fallbackScatter],
   );
 
-  const missingChartData = useMemo(
-    () =>
-      [...profile.columns]
-        .filter((c) => c.missingCount > 0 || (c.outliers?.iqrOutlierCount ?? 0) > 0)
-        .map((c) => ({
-          name: c.name,
-          missingPct: Number(c.missingPercent.toFixed(1)),
-          outlierPct: Number((c.outliers?.iqrOutlierPercent ?? 0).toFixed(1)),
-        }))
-        .sort((a, b) => b.missingPct + b.outlierPct - (a.missingPct + a.outlierPct))
-        .slice(0, 12),
-    [profile.columns],
-  );
+  const histData = duckAgg?.histogram ?? fallbackHistProfile?.histogram ?? [];
+  const histStats = duckAgg?.histogramStats ?? (fallbackHistProfile?.numericStats
+    ? {
+        mean: fallbackHistProfile.numericStats.mean,
+        median: fallbackHistProfile.numericStats.median,
+        skewness: fallbackHistProfile.numericStats.skewness,
+      }
+    : null);
 
-  const boxProfiles = useMemo(
-    () => profile.columns.filter((c) => c.numericStats && c.outliers).slice(0, 8),
-    [profile.columns],
-  );
+  const scatterData = duckAgg ? duckAgg.scatterPoints : fallbackScatter;
+  const scatterR = duckAgg ? duckAgg.scatterCorrelation : fallbackReg?.r ?? null;
+  const scatterN = duckAgg ? duckAgg.scatterCount : fallbackScatter.length;
+
+  const catData = duckAgg?.categories ?? fallbackCatProfile?.topCategories ?? [];
+
+  const corrCols =
+    duckAgg && duckAgg.correlationColumns.length >= 2
+      ? duckAgg.correlationColumns
+      : profile.correlationColumns;
+  const corrMatrix =
+    duckAgg && duckAgg.correlationColumns.length >= 2
+      ? duckAgg.correlationMatrix
+      : profile.correlationMatrix;
+
+  const missingChartData = useMemo(() => {
+    if (duckAgg) return duckAgg.missingness;
+    return [...profile.columns]
+      .filter((c) => c.missingCount > 0 || (c.outliers?.iqrOutlierCount ?? 0) > 0)
+      .map((c) => ({
+        name: c.name,
+        missingPct: Number(c.missingPercent.toFixed(1)),
+        outlierPct: Number((c.outliers?.iqrOutlierPercent ?? 0).toFixed(1)),
+      }))
+      .sort((a, b) => b.missingPct + b.outlierPct - (a.missingPct + a.outlierPct))
+      .slice(0, 12);
+  }, [duckAgg, profile.columns]);
+
+  const boxProfiles = useMemo(() => {
+    if (duckAgg && duckAgg.quantiles.length > 0) return duckAgg.quantiles;
+    return profile.columns
+      .filter((c) => c.numericStats && c.outliers)
+      .slice(0, 8)
+      .map((c) => ({
+        name: c.name,
+        min: c.numericStats!.min,
+        q1: c.numericStats!.q1,
+        median: c.numericStats!.median,
+        q3: c.numericStats!.q3,
+        max: c.numericStats!.max,
+      }));
+  }, [duckAgg, profile.columns]);
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+        <span className="font-mono">
+          {duckAgg
+            ? `Aggregated locally via DuckDB-Wasm on active_dataset`
+            : 'Using local profile preview'}
+          {activeVersion > 0 ? ` · ${activeVersion} accepted cleaning step${activeVersion === 1 ? '' : 's'} applied` : ''}
+        </span>
+        {aggLoading && (
+          <span className="inline-flex items-center gap-1.5 text-[#1D4ED8]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            Refreshing DuckDB aggregates…
+          </span>
+        )}
+      </div>
+
+      {aggError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#991B1B]"
+        >
+          {aggError}
+        </div>
+      )}
+
       {/* Row 1: Distribution Histogram + Pairwise Scatter */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Histogram */}
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-base font-semibold text-[#0F172A]">Distribution Histogram</h3>
-              {activeHistProfile?.numericStats && (
+              {histStats && (
                 <p className="font-mono text-xs text-[#64748B] tabular-nums mt-0.5">
-                  μ = {formatNumber(activeHistProfile.numericStats.mean)} · med ={' '}
-                  {formatNumber(activeHistProfile.numericStats.median)} · skew ={' '}
-                  {activeHistProfile.numericStats.skewness.toFixed(2)}
+                  μ = {formatNumber(histStats.mean)} · med = {formatNumber(histStats.median)} · skew ={' '}
+                  {histStats.skewness.toFixed(2)}
                 </p>
               )}
             </div>
@@ -143,13 +237,10 @@ export function ChartsView({
             )}
           </div>
 
-          {activeHistProfile?.histogram && activeHistProfile.histogram.length > 0 ? (
+          {histData.length > 0 ? (
             <div className="h-[280px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={activeHistProfile.histogram}
-                  margin={{ top: 8, right: 12, left: -12, bottom: 8 }}
-                >
+                <BarChart data={histData} margin={{ top: 8, right: 12, left: -12, bottom: 8 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                   <XAxis
                     dataKey="label"
@@ -189,14 +280,13 @@ export function ChartsView({
           )}
         </div>
 
-        {/* Scatter Plot */}
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-base font-semibold text-[#0F172A]">Pairwise Scatter</h3>
               <p className="font-mono text-xs text-[#64748B] tabular-nums mt-0.5">
-                {regression
-                  ? `Pearson r = ${regression.r.toFixed(3)} · n = ${scatterData.length}`
+                {scatterR !== null
+                  ? `Pearson r = ${scatterR.toFixed(3)} · n = ${scatterN}`
                   : 'Select two numeric columns'}
               </p>
             </div>
@@ -276,13 +366,13 @@ export function ChartsView({
       </div>
 
       {/* Row 2: Correlation Heatmap */}
-      {profile.correlationColumns.length >= 2 && (
+      {corrCols.length >= 2 && (
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-base font-semibold text-[#0F172A]">Pearson Correlation Matrix</h3>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Click any cell to plot the pair in the scatter chart above. Blue indicates positive correlation; amber indicates negative.
+                Click any cell to plot the pair in the scatter chart above. Computed with DuckDB <span className="font-mono">CORR()</span> on <span className="font-mono">active_dataset</span>.
               </p>
             </div>
             <div className="flex items-center gap-3 font-mono text-[11px] text-[#64748B]">
@@ -306,7 +396,7 @@ export function ChartsView({
               <thead>
                 <tr>
                   <th className="p-2 text-left text-xs font-mono text-[#64748B]" />
-                  {profile.correlationColumns.map((col) => (
+                  {corrCols.map((col) => (
                     <th
                       key={col}
                       className="p-2 text-center font-mono text-[11px] font-medium text-[#334155] max-w-[100px] truncate"
@@ -318,7 +408,7 @@ export function ChartsView({
                 </tr>
               </thead>
               <tbody>
-                {profile.correlationColumns.map((rowCol, i) => (
+                {corrCols.map((rowCol, i) => (
                   <tr key={rowCol}>
                     <td
                       className="pr-3 py-1 font-mono text-[11px] font-medium text-[#334155] whitespace-nowrap max-w-[150px] truncate"
@@ -326,8 +416,8 @@ export function ChartsView({
                     >
                       {rowCol}
                     </td>
-                    {profile.correlationColumns.map((colCol, j) => {
-                      const r = profile.correlationMatrix[i][j];
+                    {corrCols.map((colCol, j) => {
+                      const r = corrMatrix[i]?.[j] ?? 0;
                       const darkText = Math.abs(r) < 0.55;
                       return (
                         <td key={colCol} className="p-0.5">
@@ -358,7 +448,6 @@ export function ChartsView({
 
       {/* Row 3: Categorical Breakdown + Missingness/Outlier Profile */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Categorical Bar */}
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
@@ -381,14 +470,10 @@ export function ChartsView({
             )}
           </div>
 
-          {activeCatProfile?.topCategories && activeCatProfile.topCategories.length > 0 ? (
+          {catData.length > 0 ? (
             <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={activeCatProfile.topCategories}
-                  layout="vertical"
-                  margin={{ top: 4, right: 20, left: 12, bottom: 4 }}
-                >
+                <BarChart data={catData} layout="vertical" margin={{ top: 4, right: 20, left: 12, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
                   <XAxis
                     type="number"
@@ -424,7 +509,6 @@ export function ChartsView({
           )}
         </div>
 
-        {/* Missingness & Outliers */}
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5">
           <div className="mb-4">
             <h3 className="text-base font-semibold text-[#0F172A]">
@@ -437,10 +521,7 @@ export function ChartsView({
           {missingChartData.length > 0 ? (
             <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={missingChartData}
-                  margin={{ top: 8, right: 12, left: -12, bottom: 24 }}
-                >
+                <BarChart data={missingChartData} margin={{ top: 8, right: 12, left: -12, bottom: 24 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                   <XAxis
                     dataKey="name"
@@ -487,7 +568,7 @@ export function ChartsView({
         </div>
       </div>
 
-      {/* Row 4: Quantile Range Visual (Min / Q1 / Median / Q3 / Max) */}
+      {/* Row 4: Quantile Range Visual */}
       {boxProfiles.length > 0 && (
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5">
           <div className="mb-4">
@@ -498,11 +579,10 @@ export function ChartsView({
           </div>
           <div className="space-y-3">
             {boxProfiles.map((col) => {
-              const s = col.numericStats!;
-              const span = s.max - s.min || 1;
-              const q1Pos = ((s.q1 - s.min) / span) * 100;
-              const q3Pos = ((s.q3 - s.min) / span) * 100;
-              const medPos = ((s.median - s.min) / span) * 100;
+              const span = col.max - col.min || 1;
+              const q1Pos = ((col.q1 - col.min) / span) * 100;
+              const q3Pos = ((col.q3 - col.min) / span) * 100;
+              const medPos = ((col.median - col.min) / span) * 100;
               return (
                 <div key={col.name} className="grid grid-cols-12 items-center gap-3 text-xs">
                   <div className="col-span-4 sm:col-span-3 font-mono font-medium text-[#0F172A] truncate">
@@ -525,7 +605,7 @@ export function ChartsView({
                     </div>
                   </div>
                   <div className="col-span-3 font-mono text-[11px] text-[#64748B] text-right tabular-nums whitespace-nowrap">
-                    {formatNumber(s.min)} – {formatNumber(s.max)}
+                    {formatNumber(col.min)} – {formatNumber(col.max)}
                   </div>
                 </div>
               );

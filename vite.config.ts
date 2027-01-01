@@ -28,10 +28,20 @@ export default defineConfig(() => {
         },
       },
     ],
+    // Module Web Workers for DuckDB-Wasm off-main-thread execution
+    worker: {
+      format: 'es' as const,
+    },
+    build: {
+      // Keep large .wasm and worker scripts as separate files instead of inlining
+      assetsInlineLimit: 0,
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    // Exclude @duckdb/duckdb-wasm so Vite preserves its ?url .wasm/worker assets.
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      exclude: ['@duckdb/duckdb-wasm'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

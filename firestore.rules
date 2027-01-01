@@ -2,7 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global default-deny safety net
+    // Default-deny catch-all (rules remain additive; keep no other allow blocks)
     match /{document=**} {
       allow read, write: if false;
     }
@@ -16,7 +16,10 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -28,7 +31,19 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId;
+    }
+
+    function isNumber(v) {
+      return v is int || v is float;
+    }
+
+    function isValidSqlStepsList(steps) {
+      return steps is list
+        && steps.size() <= 50
+        && (steps.size() == 0 || (steps[0] is string && steps[0].size() <= 4000));
     }
 
     function isValidAnalysisRun(data, userId) {
@@ -41,6 +56,7 @@ service cloud.firestore {
         'duplicateRowCount',
         'outlierColumnsCount',
         'acceptedProposalsCount',
+        'acceptedCleaningSqlSteps',
         'executiveSummary',
         'qualityVerdict',
         'topCorrelationLabel',
@@ -49,10 +65,7 @@ service cloud.firestore {
       ];
       return data.keys().hasAll(allowedKeys)
         && data.keys().hasOnly(allowedKeys)
-        && data.ownerId is string
-        && data.ownerId.size() >= 1
-        && data.ownerId.size() <= 128
-        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.ownerId)
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.datasetName is string
@@ -64,7 +77,7 @@ service cloud.firestore {
         && data.columnCount is int
         && data.columnCount >= 0
         && data.columnCount <= 5000
-        && (data.missingPercent is int || data.missingPercent is float)
+        && isNumber(data.missingPercent)
         && data.missingPercent >= 0
         && data.missingPercent <= 100
         && data.duplicateRowCount is int
@@ -75,7 +88,9 @@ service cloud.firestore {
         && data.outlierColumnsCount <= 5000
         && data.acceptedProposalsCount is int
         && data.acceptedProposalsCount >= 0
-        && data.acceptedProposalsCount <= 1000
+        && data.acceptedProposalsCount <= 50
+        && isValidSqlStepsList(data.acceptedCleaningSqlSteps)
+        && data.acceptedProposalsCount == data.acceptedCleaningSqlSteps.size()
         && data.executiveSummary is string
         && data.executiveSummary.size() <= 4000
         && data.qualityVerdict is string
@@ -90,28 +105,20 @@ service cloud.firestore {
     }
 
     match /users/{userId}/runs/{runId} {
-      // Single-document read strictly restricted to verified owner with valid IDs
       allow get: if isOwner(userId)
-        && isValidId(userId)
         && isValidId(runId)
         && existing().ownerId == request.auth.uid;
 
-      // List query explicitly evaluates resource ownership without relying on client filters
       allow list: if isOwner(userId)
         && existing().ownerId == request.auth.uid;
 
-      // Create enforces strict schema blueprint, owner integrity, bounds, and server timestamp
       allow create: if isOwner(userId)
-        && isValidId(userId)
         && isValidId(runId)
         && isValidAnalysisRun(incoming(), userId);
 
-      // Saved analysis snapshots are immutable after creation
       allow update: if false;
 
-      // Only the verified owner can delete their own saved runs
       allow delete: if isOwner(userId)
-        && isValidId(userId)
         && isValidId(runId)
         && existing().ownerId == request.auth.uid;
     }

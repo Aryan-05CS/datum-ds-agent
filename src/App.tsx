@@ -1,13 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { FileDown, Upload, Lock } from 'lucide-react';
+import { FileDown, Upload, Lock, Trash2 } from 'lucide-react';
 import type {
   ActiveTab,
+  AgentPlan,
   AgentPipelineResult,
   QaMessage,
   RawDataset,
   SavedRunRecord,
 } from './types';
+import type {
+  AcceptedSqlStep,
+  CandidateDiffSummary,
+  DuckDbColumnMeta,
+} from './workers/duckdb.protocol';
+import type { TrainedMlModel } from './lib/mlEngine';
+import {
+  createBrowserAgentDependencies,
+  runPlannedAgentTurn,
+} from './agents/agentRunner';
 import {
   buildAgentContextPayload,
   formatBytes,
@@ -18,10 +29,12 @@ import { buildMarkdownReport } from './lib/markdownReport';
 import type { SampleDatasetSpec } from './lib/sampleDatasets';
 import { auth, logOut, signInWithGoogle } from './lib/firebase';
 import { deleteSavedRun, listSavedRuns, saveAnalysisRun } from './lib/runsStore';
+import { duckDbClient } from './services/duckdbClient';
 import { UploadView } from './components/UploadView';
 import { SchemaView } from './components/SchemaView';
 import { PipelineView } from './components/PipelineView';
 import { ChartsView } from './components/ChartsView';
+import { ModelsView } from './components/ModelsView';
 import { AskView } from './components/AskView';
 import { HistoryView } from './components/HistoryView';
 import { ReportModal } from './components/ReportModal';
@@ -30,7 +43,8 @@ const NAV_TABS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'schema', label: 'Schema' },
   { id: 'pipeline', label: 'Pipeline' },
   { id: 'charts', label: 'Charts' },
-  { id: 'ask', label: 'Ask' },
+  { id: 'models', label: 'Models' },
+  { id: 'ask', label: 'Chat' },
   { id: 'history', label: 'History' },
 ];
 
@@ -46,16 +60,31 @@ export default function App() {
     y: null,
   });
 
+  // DuckDB-Wasm worker session state (off-main-thread three-table isolation)
+  const [duckDbReady, setDuckDbReady] = useState(false);
+  const [duckDbLoading, setDuckDbLoading] = useState(false);
+  const [duckDbError, setDuckDbError] = useState<string | null>(null);
+  const [duckDbColumns, setDuckDbColumns] = useState<DuckDbColumnMeta[]>([]);
+  const [activeRowCount, setActiveRowCount] = useState(0);
+  const [activeVersion, setActiveVersion] = useState(0);
+  const [stagingProposalId, setStagingProposalId] = useState<string | null>(null);
+  const [candidateDiff, setCandidateDiff] = useState<CandidateDiffSummary | null>(null);
+  const [isPromoting, setIsPromoting] = useState(false);
+  const [acceptedSqlSteps, setAcceptedSqlSteps] = useState<AcceptedSqlStep[]>([]);
+
   // Pipeline state
   const [pipeline, setPipeline] = useState<AgentPipelineResult | null>(null);
   const [isPipelineRunning, setIsPipelineRunning] = useState(false);
   const [activeStageIndex, setActiveStageIndex] = useState(0);
   const [pipelineError, setPipelineError] = useState<string | null>(null);
-  const [acceptedProposalIds, setAcceptedProposalIds] = useState<Set<string>>(new Set());
 
-  // Q&A state
+  // Q&A / Chat state
   const [qaMessages, setQaMessages] = useState<QaMessage[]>([]);
   const [isAsking, setIsAsking] = useState(false);
+  const [activePlan, setActivePlan] = useState<AgentPlan | null>(null);
+
+  // Local ML models trained in session
+  const [trainedModels, setTrainedModels] = useState<TrainedMlModel[]>([]);
 
   // Report modal state
   const [reportModal, setReportModal] = useState<{
@@ -106,12 +135,9 @@ export default function App() {
     };
   }, [authReady, user]);
 
-  const profile = useMemo(
-    () => (dataset ? profileDataset(dataset) : null),
-    [dataset],
-  );
+  const profile = useMemo(() => (dataset ? profileDataset(dataset) : null), [dataset]);
 
-  const loadRawDataset = useCallback((parsed: RawDataset) => {
+  const loadRawDataset = useCallback((parsed: RawDataset, rawCsvText: string) => {
     if (parsed.columns.length === 0 || parsed.rows.length === 0) {
       setParseError('The file appears empty or missing a header row.');
       return;
@@ -120,11 +146,43 @@ export default function App() {
     setDataset(parsed);
     setPipeline(null);
     setPipelineError(null);
-    setAcceptedProposalIds(new Set());
+    setCandidateDiff(null);
+    setStagingProposalId(null);
+    setAcceptedSqlSteps([]);
+    setActiveVersion(0);
+    setActiveRowCount(parsed.rows.length);
     setQaMessages([]);
+    setActivePlan(null);
+    setTrainedModels([]);
     setHighlightedColumn(null);
     setChartFocus({ x: null, y: null });
     setActiveTab('schema');
+
+    // Load locally into isolated DuckDB-Wasm Web Worker (raw_dataset + initial active_dataset)
+    setDuckDbReady(false);
+    setDuckDbLoading(true);
+    setDuckDbError(null);
+    duckDbClient
+      .loadCsv({
+        name: parsed.name,
+        csvText: rawCsvText,
+        delimiter: parsed.delimiter || undefined,
+      })
+      .then((res) => {
+        setDuckDbColumns(res.columns);
+        setActiveRowCount(res.activeRowCount);
+        setDuckDbReady(true);
+      })
+      .catch((err) => {
+        setDuckDbError(
+          err instanceof Error
+            ? `Local DuckDB worker failed to load CSV: ${err.message}`
+            : 'Local DuckDB worker failed to load CSV.',
+        );
+      })
+      .finally(() => {
+        setDuckDbLoading(false);
+      });
   }, []);
 
   const handleFileSelected = useCallback(
@@ -142,7 +200,7 @@ export default function App() {
             sizeBytes: file.size,
             sourceKind: 'upload',
           });
-          loadRawDataset(parsed);
+          loadRawDataset(parsed, text);
         } catch (err) {
           setParseError(
             err instanceof Error ? `Could not parse CSV: ${err.message}` : 'Could not parse CSV file.',
@@ -162,10 +220,33 @@ export default function App() {
         sizeBytes: new Blob([sample.csv]).size,
         sourceKind: 'sample',
       });
-      loadRawDataset(parsed);
+      loadRawDataset(parsed, sample.csv);
     },
     [loadRawDataset],
   );
+
+  const handleClearLocalData = useCallback(async () => {
+    await duckDbClient.resetSession();
+    setDataset(null);
+    setParseError(null);
+    setDuckDbReady(false);
+    setDuckDbLoading(false);
+    setDuckDbError(null);
+    setDuckDbColumns([]);
+    setActiveRowCount(0);
+    setActiveVersion(0);
+    setCandidateDiff(null);
+    setStagingProposalId(null);
+    setAcceptedSqlSteps([]);
+    setPipeline(null);
+    setPipelineError(null);
+    setQaMessages([]);
+    setActivePlan(null);
+    setTrainedModels([]);
+    setHighlightedColumn(null);
+    setChartFocus({ x: null, y: null });
+    setActiveTab('schema');
+  }, []);
 
   const handleRunPipeline = useCallback(async () => {
     if (!dataset || !profile || isPipelineRunning) return;
@@ -188,12 +269,7 @@ export default function App() {
       if (!res.ok) {
         throw new Error(data.error || `Pipeline request failed (${res.status}).`);
       }
-      const result = data as AgentPipelineResult;
-      setPipeline(result);
-      const defaultAccepted = new Set(
-        result.cleaningProposals.filter((p) => p.accepted).map((p) => p.id),
-      );
-      setAcceptedProposalIds(defaultAccepted);
+      setPipeline(data as AgentPipelineResult);
     } catch (err) {
       setPipelineError(err instanceof Error ? err.message : 'Agent pipeline failed.');
     } finally {
@@ -202,16 +278,52 @@ export default function App() {
     }
   }, [dataset, profile, isPipelineRunning]);
 
-  const handleToggleProposal = useCallback((id: string) => {
-    setAcceptedProposalIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
+  const handleStageSql = useCallback(
+    async (proposalId: string | null, title: string, sql: string) => {
+      setStagingProposalId(proposalId ?? '__custom__');
+      setDuckDbError(null);
+      try {
+        const diff = await duckDbClient.stageCleaningSql({
+          proposalId,
+          proposalTitle: title,
+          sql,
+        });
+        setCandidateDiff(diff);
+      } catch (err) {
+        setCandidateDiff(null);
+        setDuckDbError(err instanceof Error ? err.message : 'Failed to stage cleaning SQL.');
+      } finally {
+        setStagingProposalId(null);
       }
-      return next;
-    });
+    },
+    [],
+  );
+
+  const handleAcceptCandidate = useCallback(async () => {
+    if (!candidateDiff || isPromoting) return;
+    setIsPromoting(true);
+    setDuckDbError(null);
+    try {
+      const res = await duckDbClient.acceptCandidate();
+      setAcceptedSqlSteps((prev) => [...prev, res.acceptedStep]);
+      setActiveRowCount(res.activeRowCount);
+      setDuckDbColumns(res.activeColumns);
+      setActiveVersion((v) => v + 1);
+      setCandidateDiff(null);
+    } catch (err) {
+      setDuckDbError(err instanceof Error ? err.message : 'Failed to promote candidate_cleaned.');
+    } finally {
+      setIsPromoting(false);
+    }
+  }, [candidateDiff, isPromoting]);
+
+  const handleDiscardCandidate = useCallback(async () => {
+    try {
+      await duckDbClient.discardCandidate();
+    } catch {
+      // Ignore discard errors
+    }
+    setCandidateDiff(null);
   }, []);
 
   const handleAskQuestion = useCallback(
@@ -224,33 +336,28 @@ export default function App() {
         createdAt: new Date().toISOString(),
       };
       setQaMessages((prev) => [...prev, userMsg]);
+      setActivePlan(null);
       setIsAsking(true);
 
       try {
-        const context = buildAgentContextPayload(dataset, profile);
-        const history = qaMessages
-          .filter((m) => !m.error)
-          .slice(-6)
-          .map((m) => ({ role: m.role, content: m.content }));
-
-        const res = await fetch('/api/agent/qa', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question, context, history }),
+        const result = await runPlannedAgentTurn({
+          question,
+          dataset,
+          profile,
+          deps: createBrowserAgentDependencies(),
+          enableRecovery: true,
+          onPlanUpdate: (nextPlan) => setActivePlan(nextPlan),
+          onModelTrained: (newModel) => setTrainedModels((prev) => [newModel, ...prev]),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `Q&A request failed (${res.status}).`);
-        }
+
         const assistantMsg: QaMessage = {
           id: `msg_${Date.now()}_a`,
           role: 'assistant',
-          content: data.answer,
-          citations: Array.isArray(data.citations) ? data.citations : [],
-          caveats: Array.isArray(data.caveats) ? data.caveats : [],
-          followUpQuestions: Array.isArray(data.followUpQuestions)
-            ? data.followUpQuestions
-            : [],
+          content: result.answer,
+          plan: result.plan,
+          toolTraces: result.toolTraces.length > 0 ? result.toolTraces : undefined,
+          inlineChart: result.inlineChart,
+          inlineMl: result.inlineMl,
           createdAt: new Date().toISOString(),
         };
         setQaMessages((prev) => [...prev, assistantMsg]);
@@ -266,10 +373,11 @@ export default function App() {
           },
         ]);
       } finally {
+        setActivePlan(null);
         setIsAsking(false);
       }
     },
-    [dataset, profile, isAsking, qaMessages],
+    [dataset, profile, isAsking],
   );
 
   const handleOpenCurrentReport = useCallback(() => {
@@ -278,15 +386,16 @@ export default function App() {
       dataset,
       profile,
       pipeline,
-      acceptedProposalIds,
+      acceptedSqlSteps,
       qaMessages,
+      trainedModels,
     });
     setReportModal({
       title: 'Analysis Report',
       filename: dataset.name,
       markdown,
     });
-  }, [dataset, profile, pipeline, acceptedProposalIds, qaMessages]);
+  }, [dataset, profile, pipeline, acceptedSqlSteps, qaMessages, trainedModels]);
 
   const handleJumpToColumn = useCallback((col: string) => {
     setHighlightedColumn(col);
@@ -325,8 +434,9 @@ export default function App() {
         dataset,
         profile,
         pipeline,
-        acceptedProposalIds,
+        acceptedSqlSteps,
         qaMessages,
+        trainedModels,
       });
       const topCorr = profile.topCorrelations[0];
       const outlierColumnsCount = profile.columns.filter(
@@ -339,9 +449,7 @@ export default function App() {
         missingPercent: profile.missingPercent,
         duplicateRowCount: profile.duplicateRowCount,
         outlierColumnsCount,
-        acceptedProposalsCount: pipeline
-          ? pipeline.cleaningProposals.filter((p) => acceptedProposalIds.has(p.id)).length
-          : 0,
+        acceptedCleaningSqlSteps: acceptedSqlSteps.map((s) => s.sql),
         executiveSummary:
           pipeline?.executiveSummary ??
           `Deterministic profile of ${dataset.name} (${profile.rowCount} rows × ${profile.columnCount} columns).`,
@@ -359,7 +467,7 @@ export default function App() {
     } finally {
       setRunsSaving(false);
     }
-  }, [user, dataset, profile, pipeline, acceptedProposalIds, qaMessages]);
+  }, [user, dataset, profile, pipeline, acceptedSqlSteps, qaMessages, trainedModels]);
 
   const handleDeleteRun = useCallback(
     async (runId: string) => {
@@ -379,7 +487,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
-      {/* Hidden shared file input for top bar upload / replace */}
       <input
         ref={fileInputRef}
         type="file"
@@ -395,23 +502,15 @@ export default function App() {
       {/* Top Bar Contract: strictly 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E2E8F0]">
         <div className="max-w-[1400px] mx-auto px-6 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
           <button
             type="button"
-            onClick={() => {
-              if (dataset) {
-                setActiveTab('schema');
-              } else {
-                setActiveTab('schema');
-              }
-            }}
+            onClick={() => setActiveTab('schema')}
             className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             Datum
           </button>
 
-          {/* Zone 2: 5 concise single-line text nav links */}
           <nav className="flex items-center gap-5 sm:gap-7 overflow-x-auto h-full">
             {NAV_TABS.map((tab) => {
               const disabled = tab.id !== 'history' && !dataset;
@@ -438,7 +537,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
           <div className="flex items-center shrink-0">
             {dataset ? (
               <button
@@ -463,7 +561,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active Dataset Context Bar (unboxed metadata below header) */}
+      {/* Active Dataset Context Bar */}
       {dataset && profile && (
         <div className="border-b border-[#E2E8F0] bg-[#F8FAFC]">
           <div className="max-w-[1400px] mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#64748B]">
@@ -473,14 +571,27 @@ export default function App() {
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {profile.rowCount.toLocaleString()} rows × {profile.columnCount} cols
+                raw {profile.rowCount.toLocaleString()} rows
+                {duckDbReady && activeVersion > 0
+                  ? ` · active ${activeRowCount.toLocaleString()} rows`
+                  : ''}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{formatBytes(dataset.sizeBytes)}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 text-[#15803D]">
                 <Lock className="w-3 h-3" />
-                Read-only source
+                raw_dataset immutable
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono">
+                {duckDbLoading
+                  ? 'Loading DuckDB…'
+                  : duckDbReady
+                    ? 'DuckDB-Wasm ready'
+                    : duckDbError
+                      ? 'DuckDB unavailable'
+                      : 'Local'}
               </span>
             </div>
 
@@ -494,15 +605,11 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDataset(null);
-                  setPipeline(null);
-                  setQaMessages([]);
-                  setActiveTab('schema');
-                }}
-                className="text-xs font-medium text-[#64748B] hover:text-[#B91C1C] hover:underline whitespace-nowrap cursor-pointer"
+                onClick={() => void handleClearLocalData()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] hover:text-[#B91C1C] hover:underline whitespace-nowrap cursor-pointer"
               >
-                Close
+                <Trash2 className="w-3 h-3" />
+                Clear Local Data
               </button>
             </div>
           </div>
@@ -547,6 +654,8 @@ export default function App() {
               <SchemaView
                 dataset={dataset}
                 profile={profile}
+                duckDbReady={duckDbReady}
+                activeVersion={activeVersion}
                 highlightedColumn={highlightedColumn}
                 onClearHighlight={() => setHighlightedColumn(null)}
                 onInspectColumnChart={(colName) => handleJumpToChart(colName)}
@@ -559,9 +668,17 @@ export default function App() {
                 isRunning={isPipelineRunning}
                 activeStageIndex={activeStageIndex}
                 error={pipelineError}
-                acceptedProposalIds={acceptedProposalIds}
+                duckDbReady={duckDbReady}
+                duckDbLoading={duckDbLoading}
+                duckDbError={duckDbError}
+                stagingProposalId={stagingProposalId}
+                candidateDiff={candidateDiff}
+                isPromoting={isPromoting}
+                acceptedSqlSteps={acceptedSqlSteps}
                 onRunPipeline={handleRunPipeline}
-                onToggleProposal={handleToggleProposal}
+                onStageSql={handleStageSql}
+                onAcceptCandidate={handleAcceptCandidate}
+                onDiscardCandidate={handleDiscardCandidate}
                 onJumpToColumn={handleJumpToColumn}
                 onJumpToChart={handleJumpToChart}
               />
@@ -570,8 +687,18 @@ export default function App() {
               <ChartsView
                 dataset={dataset}
                 profile={profile}
+                duckDbReady={duckDbReady}
+                activeVersion={activeVersion}
                 initialXColumn={chartFocus.x}
                 initialYColumn={chartFocus.y}
+              />
+            )}
+            {activeTab === 'models' && (
+              <ModelsView
+                dataset={dataset}
+                profile={profile}
+                trainedModels={trainedModels}
+                onModelTrained={(model) => setTrainedModels((prev) => [model, ...prev])}
               />
             )}
             {activeTab === 'ask' && (
@@ -579,10 +706,13 @@ export default function App() {
                 datasetName={dataset.name}
                 profile={profile}
                 pipeline={pipeline}
+                duckDbReady={duckDbReady}
                 messages={qaMessages}
+                activePlan={activePlan}
                 isAsking={isAsking}
                 onAskQuestion={handleAskQuestion}
                 onCiteColumn={handleJumpToColumn}
+                onOpenModels={() => setActiveTab('models')}
               />
             )}
           </div>
@@ -591,8 +721,8 @@ export default function App() {
 
       <footer className="border-t border-[#E2E8F0] bg-white mt-12">
         <div className="max-w-[1400px] mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#64748B]">
-          <span>Datum — Read-only CSV analysis workbench</span>
-          <span>Raw uploads remain local in browser memory</span>
+          <span>Datum — Local-first DuckDB-Wasm analysis workbench</span>
+          <span>Raw CSV/TSV files &amp; DuckDB tables never leave your browser</span>
         </div>
       </footer>
 

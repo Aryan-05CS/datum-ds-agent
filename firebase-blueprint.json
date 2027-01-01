@@ -2,7 +2,7 @@
   "entities": {
     "AnalysisRun": {
       "title": "AnalysisRun",
-      "description": "Immutable summary snapshot and Markdown report for a completed dataset analysis run.",
+      "description": "Immutable summary snapshot, ordered accepted cleaning SQL steps, and Markdown report for a completed dataset analysis run. Raw CSV/TSV files and DuckDB tables are never stored.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -40,7 +40,11 @@
         },
         "acceptedProposalsCount": {
           "type": "integer",
-          "description": "Count of cleaning proposals approved by the user."
+          "description": "Count of cleaning SQL steps executed and accepted into active_dataset."
+        },
+        "acceptedCleaningSqlSteps": {
+          "type": "array",
+          "description": "Ordered list of accepted DuckDB cleaning SQL statements executed into active_dataset (max 50 steps)."
         },
         "executiveSummary": {
           "type": "string",
@@ -81,6 +85,7 @@
         "duplicateRowCount",
         "outlierColumnsCount",
         "acceptedProposalsCount",
+        "acceptedCleaningSqlSteps",
         "executiveSummary",
         "qualityVerdict",
         "topCorrelationLabel",
@@ -94,7 +99,7 @@
       "schema": {
         "$ref": "#/entities/AnalysisRun"
       },
-      "description": "Private, immutable analysis run snapshots owned exclusively by the authenticated user."
+      "description": "Private, immutable analysis run snapshots owned exclusively by the authenticated user. Strictly excludes raw CSV/TSV files and DuckDB tables."
     }
   }
 }
