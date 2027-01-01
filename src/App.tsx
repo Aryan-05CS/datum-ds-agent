@@ -356,6 +356,7 @@ export default function App() {
           content: result.answer,
           plan: result.plan,
           toolTraces: result.toolTraces.length > 0 ? result.toolTraces : undefined,
+          verification: result.verification,
           inlineChart: result.inlineChart,
           inlineMl: result.inlineMl,
           createdAt: new Date().toISOString(),

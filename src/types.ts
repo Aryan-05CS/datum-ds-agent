@@ -12,6 +12,14 @@ import type {
   ReflectionRecord,
   ReflectionSeverity,
 } from './agents/selfReflection';
+import type {
+  VerificationCategory,
+  VerificationEvidence,
+  VerificationRecord,
+  VerificationSeverity,
+  VerificationStatus,
+  VerificationSummary,
+} from './agents/resultVerification';
 export type {
   AgentPlan,
   AgentPlanStatus,
@@ -23,6 +31,12 @@ export type {
   ReflectionCategory,
   ReflectionRecord,
   ReflectionSeverity,
+  VerificationCategory,
+  VerificationEvidence,
+  VerificationRecord,
+  VerificationSeverity,
+  VerificationStatus,
+  VerificationSummary,
 };
 
 export type ColumnType = 'numeric' | 'categorical' | 'datetime' | 'boolean' | 'text';
@@ -225,6 +239,7 @@ export interface QaMessage {
   caveats?: string[];
   followUpQuestions?: string[];
   toolTraces?: AgentToolTrace[];
+  verification?: VerificationSummary;
   inlineChart?: InlineChatChart;
   inlineMl?: InlineMlSummary;
   sqlExecuted?: string;

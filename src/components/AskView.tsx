@@ -29,6 +29,8 @@ import type {
   InlineChatChart,
   PlanStepStatus,
   QaMessage,
+  VerificationStatus,
+  VerificationSummary,
 } from '../types';
 import type { DuckDbQueryResult } from '../workers/duckdb.protocol';
 import { duckDbClient } from '../services/duckdbClient';
@@ -81,6 +83,85 @@ function StepStatusIcon({ status }: { status: PlanStepStatus }) {
   if (status === 'failed') return <XCircle className="w-3.5 h-3.5 text-[#B91C1C] shrink-0 mt-0.5" />;
   if (status === 'skipped') return <SkipForward className="w-3.5 h-3.5 text-[#94A3B8] shrink-0 mt-0.5" />;
   return <Circle className="w-3.5 h-3.5 text-[#94A3B8] shrink-0 mt-0.5" />;
+}
+
+function verificationStatusMeta(status: VerificationStatus): {
+  label: string;
+  textClass: string;
+  borderClass: string;
+} {
+  switch (status) {
+    case 'verified':
+      return { label: 'Verified', textClass: 'text-[#15803D]', borderClass: 'border-[#BBF7D0] bg-[#F0FDF4]/60' };
+    case 'partially_verified':
+      return { label: 'Partially verified', textClass: 'text-[#B45309]', borderClass: 'border-[#FDE68A] bg-[#FFFBEB]/60' };
+    case 'unverified':
+      return { label: 'Unverified', textClass: 'text-[#64748B]', borderClass: 'border-[#CBD5E1] bg-[#F8FAFC]' };
+    case 'contradicted':
+      return { label: 'Contradicted', textClass: 'text-[#B91C1C]', borderClass: 'border-[#FECACA] bg-[#FEF2F2]/60' };
+  }
+}
+
+function ResultVerificationSection({
+  verification,
+}: {
+  verification: VerificationSummary;
+}) {
+  const overall = verificationStatusMeta(verification.overallStatus);
+  const hasIssues =
+    verification.contradictedCount > 0 ||
+    verification.unverifiedCount > 0 ||
+    verification.partiallyVerifiedCount > 0;
+
+  return (
+    <details open={hasIssues} className="pt-2 border-t border-[#F1F5F9]">
+      <summary className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#64748B] cursor-pointer hover:text-[#0F172A]">
+        <span>
+          Result Verification:{' '}
+          <span className={`font-semibold ${overall.textClass}`}>{overall.label}</span>
+        </span>
+        <span className="tabular-nums text-[10px]">
+          {verification.verifiedCount} verified · {verification.partiallyVerifiedCount} partial ·{' '}
+          {verification.unverifiedCount} unverified · {verification.contradictedCount} contradicted
+        </span>
+      </summary>
+      <div className="mt-2 space-y-1.5 text-[11px]">
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] font-mono text-[#64748B]">
+          <span className="text-[#15803D]">Verified: {verification.verifiedCount}</span>
+          <span className="text-[#B45309]">Partial: {verification.partiallyVerifiedCount}</span>
+          <span className="text-[#64748B]">Unverified: {verification.unverifiedCount}</span>
+          <span className="text-[#B91C1C]">Contradicted: {verification.contradictedCount}</span>
+        </div>
+        {verification.records.length > 0 && (
+          <ul className="space-y-1.5">
+            {verification.records.slice(0, 12).map((rec) => {
+              const meta = verificationStatusMeta(rec.status);
+              return (
+                <li
+                  key={rec.id}
+                  className={`rounded-md border px-2.5 py-1.5 space-y-0.5 ${meta.borderClass}`}
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="font-mono text-[#0F172A]">
+                      [{rec.category}] {rec.description}
+                    </span>
+                    <span className={`font-mono font-medium shrink-0 ${meta.textClass}`}>
+                      {meta.label}
+                    </span>
+                  </div>
+                  <p className="text-[#475569]">{rec.explanation}</p>
+                  <p className="text-[10px] font-mono text-[#64748B]">
+                    Source{rec.toolName ? ` (${rec.toolName})` : ''}: {rec.evidence}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="text-[10px] text-[#64748B]">{verification.limitationNote}</p>
+      </div>
+    </details>
+  );
 }
 
 function AgentPlanPanel({ plan }: { plan: AgentPlan }) {
@@ -282,6 +363,8 @@ function AgentPlanPanel({ plan }: { plan: AgentPlan }) {
           )}
         </details>
       )}
+
+      {plan.verification && <ResultVerificationSection verification={plan.verification} />}
 
       {plan.finalOutcome && (
         <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
@@ -490,6 +573,11 @@ export function AskView({
                   ) : (
                     <div className="w-full space-y-3 border border-[#E2E8F0] bg-[#F8FAFC]/60 rounded-xl p-4">
                       {msg.plan && msg.plan.needsPlan && <AgentPlanPanel plan={msg.plan} />}
+                      {(!msg.plan || !msg.plan.needsPlan) && msg.verification && msg.toolTraces && msg.toolTraces.length > 0 && (
+                        <div className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5">
+                          <ResultVerificationSection verification={msg.verification} />
+                        </div>
+                      )}
 
                       <p className="text-sm leading-[1.65] text-[#0F172A] whitespace-pre-wrap">
                         {msg.content}

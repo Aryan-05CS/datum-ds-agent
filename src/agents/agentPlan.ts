@@ -1,4 +1,5 @@
 import type { ReflectionRecord } from './selfReflection';
+import type { VerificationSummary } from './resultVerification';
 
 export const ALLOWED_AGENT_TOOLS = [
   'profile_dataset',
@@ -62,6 +63,7 @@ export interface AgentPlan {
   decisionHistory?: AgentDecisionRecord[];
   reflections?: ReflectionRecord[];
   recoveryDecisionsUsed?: number;
+  verification?: VerificationSummary;
   finalOutcome?: string;
   executionRounds?: number;
   maxRounds?: number;
@@ -423,6 +425,15 @@ export function clonePlan(plan: AgentPlan): AgentPlan {
       : {}),
     ...(plan.reflections
       ? { reflections: plan.reflections.map((r) => ({ ...r })) }
+      : {}),
+    ...(plan.verification
+      ? {
+          verification: {
+            ...plan.verification,
+            warnings: [...plan.verification.warnings],
+            records: plan.verification.records.map((rec) => ({ ...rec })),
+          },
+        }
       : {}),
     ...(plan.currentDecision ? { currentDecision: { ...plan.currentDecision } } : {}),
     steps: plan.steps.map((s) => ({

@@ -40,6 +40,12 @@ import {
   type ReflectionRecord,
 } from './selfReflection';
 import {
+  verifyAgentResult,
+  type ExecutedToolArtifact,
+  type VerificationSummary,
+  type VerifyAgentResultInput,
+} from './resultVerification';
+import {
   executeLocalAgentTool,
   type AgentToolCall,
   type LocalToolExecutionResult,
@@ -127,6 +133,7 @@ export interface AgentRunDependencies {
     dataset: RawDataset;
     profile: DatasetProfile;
   }) => LocalToolExecutionResult;
+  verifyResult?: (input: VerifyAgentResultInput) => VerificationSummary;
 }
 
 export interface AgentRunResult {
@@ -135,6 +142,7 @@ export interface AgentRunResult {
   toolTraces: AgentToolTrace[];
   reflections?: ReflectionRecord[];
   recoveryDecisionsUsed?: number;
+  verification?: VerificationSummary;
   inlineChart?: InlineChatChart;
   inlineMl?: InlineMlSummary;
   trainedModels: TrainedMlModel[];
@@ -288,6 +296,7 @@ export async function runPlannedAgentTurn(params: {
   const toolTraces: AgentToolTrace[] = [];
   const trainedModels: TrainedMlModel[] = [];
   const executedHistory: ToolExecutionRecord[] = [];
+  const executedArtifacts: ExecutedToolArtifact[] = [];
   const reflections: ReflectionRecord[] = [];
   const retryCounts = new Map<string, number>();
   let recoveryDecisionsUsed = 0;
@@ -570,6 +579,17 @@ export async function runPlannedAgentTurn(params: {
           outcomeSummary: executed.trace.outcomeSummary,
           round: executionRounds,
         });
+        executedArtifacts.push({
+          id: callId,
+          toolName,
+          args: { ...toolArgs },
+          round: executionRounds,
+          failed: failure.failed,
+          error: failure.error,
+          outputJson: executed.outputJson,
+          inlineChart: executed.inlineChart,
+          inlineMl: executed.inlineMl,
+        });
 
         if (stepId) {
           activePlan = completePlanStep(activePlan, stepId, {
@@ -620,6 +640,15 @@ export async function runPlannedAgentTurn(params: {
           failed: true,
           outcomeSummary: `Failed: ${errMsg}`,
           round: executionRounds,
+        });
+        executedArtifacts.push({
+          id: callId,
+          toolName,
+          args: { ...toolArgs },
+          round: executionRounds,
+          failed: true,
+          error: errMsg,
+          outputJson: null,
         });
         if (stepId) {
           activePlan = completePlanStep(activePlan, stepId, {
@@ -996,6 +1025,17 @@ export async function runPlannedAgentTurn(params: {
             outcomeSummary: executed.trace.outcomeSummary,
             round: executionRounds,
           });
+          executedArtifacts.push({
+            id: call.id,
+            toolName: call.name,
+            args: { ...(call.arguments ?? {}) },
+            round: executionRounds,
+            failed: failure.failed,
+            error: failure.error,
+            outputJson: executed.outputJson,
+            inlineChart: executed.inlineChart,
+            inlineMl: executed.inlineMl,
+          });
 
           toolTraces.push(executed.trace);
           if (executed.inlineChart) inlineChart = executed.inlineChart;
@@ -1043,6 +1083,15 @@ export async function runPlannedAgentTurn(params: {
             failed: true,
             outcomeSummary: `Failed: ${errMsg}`,
             round: executionRounds,
+          });
+          executedArtifacts.push({
+            id: call.id,
+            toolName: call.name,
+            args: { ...(call.arguments ?? {}) },
+            round: executionRounds,
+            failed: true,
+            error: errMsg,
+            outputJson: null,
           });
 
           toolTraces.push({
@@ -1124,6 +1173,53 @@ export async function runPlannedAgentTurn(params: {
       : 'Analysis finished, but no summary text was returned.';
   }
 
+  // Step 4 (Phase 4): Single read-only Result Verification pass before presenting final answer
+  let verification: VerificationSummary | undefined;
+  const verifier = deps.verifyResult ?? verifyAgentResult;
+  try {
+    verification = verifier({
+      finalAnswer,
+      evidence: {
+        artifacts: executedArtifacts,
+        executedHistory,
+        reflections,
+        inlineChart,
+        inlineMl,
+        profile,
+        schemaColumns,
+      },
+      hadToolErrors,
+    });
+  } catch (verErr) {
+    const verErrMsg =
+      verErr instanceof Error && verErr.message.trim()
+        ? verErr.message.trim()
+        : 'Result verification encountered an unexpected error.';
+    verification = {
+      overallStatus: 'unverified',
+      verifiedCount: 0,
+      partiallyVerifiedCount: 0,
+      unverifiedCount: 1,
+      contradictedCount: 0,
+      records: [
+        {
+          id: `ver_err_${Date.now()}`,
+          category: 'evidence',
+          status: 'unverified',
+          severity: 'warning',
+          description: 'Result verification did not complete',
+          evidence: verErrMsg,
+          explanation: `Verification could not finish (${verErrMsg}); previously completed tool results remain preserved.`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      warnings: [`Result verification failed safely: ${verErrMsg}`],
+      limitationNote:
+        'Verification failed before completing checks; tool outputs and charts remain unchanged.',
+      verifiedAt: new Date().toISOString(),
+    };
+  }
+
   if (activePlan) {
     const failedCount = activePlan.steps.filter((s) => s.status === 'failed').length;
     const completedCount = activePlan.steps.filter((s) => s.status === 'completed').length;
@@ -1146,6 +1242,15 @@ export async function runPlannedAgentTurn(params: {
       finalOutcome = `Completed ${completedCount} step${completedCount === 1 ? '' : 's'} based on actual dataset results.`;
     }
 
+    activePlan = {
+      ...activePlan,
+      verification,
+      warnings:
+        verification && verification.warnings.length > 0
+          ? Array.from(new Set([...activePlan.warnings, ...verification.warnings]))
+          : activePlan.warnings,
+    };
+
     activePlan = finalizePlan(activePlan, {
       limitReached,
       executionRounds,
@@ -1163,6 +1268,7 @@ export async function runPlannedAgentTurn(params: {
     toolTraces,
     reflections: reflections.length > 0 ? reflections : undefined,
     recoveryDecisionsUsed,
+    verification,
     inlineChart,
     inlineMl,
     trainedModels,
